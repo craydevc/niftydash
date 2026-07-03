@@ -1,0 +1,509 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self' 'unsafe-inline' https://query1.finance.yahoo.com https://api.twelvedata.com">
+<title>Nifty 50 — Actual vs Forecast</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { background: #0e1117; color: #d1d4dc; font-family: monospace; padding: 10px; height: 100vh; display: flex; flex-direction: column; overflow: hidden; }
+  #topbar { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; flex-wrap: wrap; gap: 6px; flex-shrink: 0; }
+  #topbar h1 { font-size: 14px; color: #fff; font-weight: 700; }
+  #status { font-size: 11px; color: #555; }
+  #toolbar { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; flex-shrink: 0; margin-bottom: 6px; }
+  .btn { font-size: 10px; padding: 3px 9px; border-radius: 3px; cursor: pointer; border: 1px solid #363a45; background: #2a2d3a; color: #888; font-family: monospace; }
+  .btn.active { background: #26a69a22; color: #26a69a; border-color: #26a69a66; }
+  .btn:hover { color: #d1d4dc; border-color: #555; }
+  .sep { width: 1px; height: 16px; background: #363a45; margin: 0 2px; }
+  #chart-area { position: relative; flex: 1; min-height: 0; }
+  canvas { display: block; cursor: crosshair; }
+  #tooltip { position: absolute; pointer-events: none; background: rgba(19,23,34,0.96); border: 1px solid #363a45; border-radius: 5px; padding: 7px 11px; font-size: 11px; line-height: 1.9; display: none; white-space: nowrap; z-index: 10; }
+  #sim-panel { flex-shrink: 0; margin-top: 6px; background: #131722; border-radius: 8px; border: 1px solid #1e222d; padding: 8px 12px; display: grid; grid-template-columns: repeat(4,1fr); gap: 10px; }
+  .sim-box { display: flex; flex-direction: column; gap: 3px; }
+  .sim-label { font-size: 9px; color: #555; text-transform: uppercase; letter-spacing: 0.5px; }
+  .sim-val { font-size: 18px; font-weight: 700; }
+  .sim-bar-bg { height: 4px; background: #1e222d; border-radius: 2px; overflow: hidden; margin-top: 1px; }
+  .sim-bar-fill { height: 100%; border-radius: 2px; transition: width 0.6s, background 0.6s; }
+  .sim-sub { font-size: 9px; color: #555; margin-top: 1px; }
+  #footer { display: flex; justify-content: space-between; font-size: 10px; color: #555; margin-top: 5px; flex-wrap: wrap; gap: 4px; flex-shrink: 0; }
+  #legend { display: flex; gap: 12px; }
+  .leg { display: flex; align-items: center; gap: 5px; }
+  .leg-line { width: 18px; height: 2px; border-radius: 1px; }
+  #hover-info { font-size: 11px; }
+  @keyframes pulse { 0%,100%{opacity:1} 50%{opacity:0.4} }
+  .pulsing { animation: pulse 1.5s infinite; }
+  @media (max-width:600px) { #sim-panel { grid-template-columns: repeat(2,1fr); } }
+</style>
+</head>
+<body>
+
+<div id="topbar">
+  <h1>📈 Nifty 50 — Live vs Forecast</h1>
+  <span id="status">Initialising...</span>
+</div>
+
+<div id="toolbar">
+  <button class="btn active" onclick="setTF(1,this)">1m</button>
+  <button class="btn"        onclick="setTF(3,this)">3m</button>
+  <button class="btn"        onclick="setTF(5,this)">5m</button>
+  <button class="btn"        onclick="setTF(10,this)">10m</button>
+  <button class="btn"        onclick="setTF(15,this)">15m</button>
+  <button class="btn"        onclick="setTF(30,this)">30m</button>
+  <div class="sep"></div>
+  <button class="btn active" id="btn-ma20" onclick="toggleMA(20)">MA20</button>
+  <button class="btn active" id="btn-ma50" onclick="toggleMA(50)">MA50</button>
+  <div class="sep"></div>
+  <button class="btn" onclick="zoom(-1)">＋</button>
+  <button class="btn" onclick="zoom(1)">－</button>
+  <button class="btn" onclick="fitAll()">Fit</button>
+  <div class="sep"></div>
+  <!-- data source buttons -->
+  <button class="btn active" id="src-live"  onclick="setSource('live')">🔴 Live</button>
+  <button class="btn"        id="src-test"  onclick="setSource('test')">📋 Test</button>
+  <div class="sep"></div>
+  <span id="hover-info"></span>
+</div>
+
+<div id="chart-area">
+  <canvas id="cv"></canvas>
+  <div id="tooltip"></div>
+</div>
+
+<div id="sim-panel">
+  <div class="sim-box">
+    <div class="sim-label">From Open (full day)</div>
+    <div class="sim-val" id="sim-full" style="color:#555">--%</div>
+    <div class="sim-bar-bg"><div class="sim-bar-fill" id="bar-full" style="width:0%"></div></div>
+    <div class="sim-sub" id="sub-full">waiting...</div>
+  </div>
+  <div class="sim-box">
+    <div class="sim-label">Last 30 min</div>
+    <div class="sim-val" id="sim-30" style="color:#555">--%</div>
+    <div class="sim-bar-bg"><div class="sim-bar-fill" id="bar-30" style="width:0%"></div></div>
+    <div class="sim-sub" id="sub-30">waiting...</div>
+  </div>
+  <div class="sim-box">
+    <div class="sim-label">Last 15 min</div>
+    <div class="sim-val" id="sim-15" style="color:#555">--%</div>
+    <div class="sim-bar-bg"><div class="sim-bar-fill" id="bar-15" style="width:0%"></div></div>
+    <div class="sim-sub" id="sub-15">waiting...</div>
+  </div>
+  <div class="sim-box">
+    <div class="sim-label">Time Shift</div>
+    <div class="sim-val" id="sim-shift" style="color:#f0b429">--</div>
+    <div class="sim-bar-bg"><div class="sim-bar-fill" id="bar-shift" style="width:50%;background:#f0b429"></div></div>
+    <div class="sim-sub" id="sub-shift">live vs forecast offset</div>
+  </div>
+</div>
+
+<div id="footer">
+  <div id="legend">
+    <div class="leg"><div class="leg-line" style="background:#4fc3f7"></div><span id="live-lbl">Live Nifty</span></div>
+    <div class="leg"><div class="leg-line" style="background:#26a69a"></div><span>Forecast</span></div>
+    <div class="leg"><div class="leg-line" style="background:#f0b429"></div><span>MA20</span></div>
+    <div class="leg"><div class="leg-line" style="background:#e040fb"></div><span>MA50</span></div>
+  </div>
+  <span id="bar-count"></span>
+  <span id="last-update"></span>
+</div>
+
+<script>
+// ============================================================
+// YOUR FORECAST (zero-based, your model output)
+// ============================================================
+const FORECAST = [0,-106.103529987005,-87.657596839188,-101.531461087117,-120.765681976292,-119.819736686663,-122.342257459011,-90.8107478046259,-95.382816704514,-100.900830894032,-88.7611996770938,-104.369296956011,-103.581009214653,-97.4323648320496,-89.3918298701792,-87.8152543874603,-78.3558014911432,-105.472899793916,-106.576502631819,-112.409831917881,-125.337750876181,-134.481888675949,-156.238630337473,-179.57194748172,-190.450318312483,-176.26113896801,-205.743100494863,-214.414265649819,-221.824170418597,-205.427785398315,-209.842196749931,-205.900758043132,-217.09444397044,-218.828677001431,-210.315169394747,-208.896251460301,-192.657523988291,-188.243112636676,-199.436798563984,-191.396263602117,-201.486346691519,-217.882731711798,-205.427785398315,-204.639497656957,-196.283647598546,-195.18004476064,-201.171031594974,-202.116976884605,-198.333195726082,-207.950306170667,-209.999854298203,-209.842196749931,-214.72958074636,-226.396239318481,-230.652993121825,-258.873694262496,-250.360186655817,-246.734063045562,-256.666488586692,-256.824146134964,-254.301625362612,-263.288105614112,-273.06287360697,-271.643955672524,-265.652968838192,-264.864681096831,-260.765584841763,-254.774598007429,-242.950281887031,-240.27010356641,-236.171007311343,-235.698034666526,-229.549390283919,-230.810650670097,-231.441280863182,-234.909746925168,-224.977321384034,-229.707047832191,-230.495335573552,-233.490828990718,-233.333171442449,-230.180020477008,-221.193540225508,-218.355704356614,-216.779128873895,-207.634991074123,-211.261114684377,-218.828677001431,-212.36471752228,-209.842196749931,-200.698058950158,-198.017880629533,-189.189057926309,-160.495384140817,-163.175562461442,-156.396287885749,-162.387274720084,-167.905288909598,-163.806192654531,-163.648535106255,-167.117001168241,-169.166549295773,-167.117001168241,-165.067453040705,-170.900782326764,-170.900782326764,-177.207084257643,-177.364741805915,-185.405276767782,-187.61248244359,-180.833207867894,-186.666537153957,-183.986358833336,-185.720591864327,-185.878249412599,-181.148522964442,-172.9503304543,-171.531412519853,-175.157536130107,-178.153029547273,-198.806168370895,-196.125990050274,-184.459331478152,-178.468344643818,-176.26113896801,-166.644028523424,-169.481864392317,-161.756644526991,-172.004385164666,-166.959343619968,-183.040413543702,-180.675550319622,-182.252125802341,-178.783659740362,-181.463838060983,-181.779153157528,-171.531412519853,-160.022411496004,-150.878273696231,-134.008916031136,-132.117025451873,-113.355777207515,-109.256680952443,-110.360283790349,-110.360283790349,-116.35127062468,-124.234148038275,-117.29721591431,-121.238654621109,-117.770188559127,-116.981900817766,-107.680105469724,-92.2296657390762,-102.792721473292,-108.626050759354,-99.3242554113131,-99.9548856043984,-110.517941338618,-116.193613076408,-113.671092304055,-109.571996048988,-108.468393211082,-113.671092304055,-115.878297979863,-119.977394234931,-121.869284814198,-129.436847131248,-130.067477324337,-137.950354737935,-131.171080162239,-131.801710355328,-150.878273696231,-142.207108541275,-149.459355761785,-148.040437827338,-142.680081186092,-142.364766089548,-140.630533058556,-140.788190606829,-130.855765065699,-129.27918958298,-127.544956551985,-124.549463134819,-130.067477324337,-123.288202748645,-120.292709331476,-125.810723520994,-124.076490490002,-115.720640431591,-118.873791397029,-125.337750876181,-128.017929196802,-133.220628289775,-141.576478348186,-134.324231127677,-132.432340548417,-142.207108541275,-144.571971765352,-159.391781302915,-169.639521940589,-166.959343619968,-160.810699237361,-164.909795492429,-175.472851226652,-175.31519367838,-192.657523988291,-187.297167347045,-178.62600219209,-175.472851226652,-175.472851226652,-176.734111612826,-166.486370975151,-170.900782326764,-182.567440898889,-177.207084257643,-168.851234199228,-171.373754971581,-167.747631361326,-157.972863368468,-158.445836013285,-151.981876534133,-136.531436803485,-135.900806610396,-140.630533058556,-138.423327382749,-130.540449969154,-129.121532034707,-126.599011262355,-128.648559389887,-128.648559389887,-134.166573579405,-159.864753947732,-156.396287885749,-156.396287885749,-155.76565769266,-155.608000144388,-164.75213794416,-154.819712403027,-152.45484917895,-149.932328406598,-154.977369951299,-157.499890723651,-157.184575627107,-167.905288909598,-169.954837037134,-170.900782326764,-171.531412519853,-174.999878581835,-179.57194748172,-190.607975860756,-183.040413543702,-174.999878581835,-181.9368107058,-187.297167347045,-189.662030571122,-187.61248244359,-191.238606053845,-188.085455088403,-188.243112636676,-194.864729664096,-193.761126826194,-182.725098447161,-179.57194748172,-179.57194748172,-175.630508774924,-164.436822847616,-161.756644526991,-163.490877557982,-156.080972789205,-155.608000144388,-148.040437827338,-152.927821823767,-154.819712403027,-150.562958599687,-156.553945434021,-153.716109565128,-150.08998595487,-167.432316264782,-169.0088917475,-156.238630337473,-148.355752923879,-147.409807634249,-143.941341572267,-138.580984931021,-147.567465182517,-143.153053830905,-143.310711379178,-151.351246341048,-156.238630337473,-159.707096399459,-151.666561437589,-151.824218985861,-164.279165299344,-163.33322000971,-157.342233175379,-159.707096399459,-155.135027499575,-154.346739758214,-168.062946457871,-162.229617171808,-169.166549295773,-173.896275743933,-176.103481419737,-166.801686071696,-168.378261554415,-168.378261554415,-175.157536130107,-170.270152133678,-173.107988002572,-178.153029547273,-175.945823871465,-166.171055878607,-149.932328406598,-157.815205820196,-181.9368107058,-195.022387212368,-196.598962695087,-192.499866440019,-179.729605029996,-185.089961671238,-185.878249412599,-173.896275743933,-175.945823871465,-182.252125802341,-190.135003215939,-184.144016381608,-182.725098447161,-177.522399354184,-182.252125802341,-177.522399354184,-182.567440898889,-180.517892771353,-185.720591864327,-192.184551343475,-181.306180512714,-187.139509798773,-212.680032618824,-225.450294028851,-236.801637504428,-244.053884724937,-235.540377118254,-230.180020477008,-222.770115708227,-238.062897890606,-247.207035690375,-246.891720593831,-231.75659595973,-224.031376094401,-226.238581770212,-220.089937387605,-214.414265649819,-218.04038926007,-235.855692214798,-238.851185631964,-236.801637504428,-264.234050903742,-266.914229224367,-268.648462255358,-278.423230248216,-287.725025596261,-285.360162372184,-293.085382237507,-288.197998241078,-283.152956696373,-279.526833086122,-272.905216058698,-275.270079282778,-274.166476444876,-271.801613220796,-274.481791541417,-280.472778375752,-280.157463279207,-276.216024572408,-269.436749996719,-266.756571676095,-278.265572699947].slice(0,375);
+
+// TEST DATA — yesterday actual (used when live fails or test mode)
+const TEST_ACTUAL = [0.00,-24.25,-23.90,-6.10,-7.60,-1.85,8.10,5.60,4.20,19.65,29.30,23.30,20.05,9.30,9.70,10.05,-6.50,-3.80,-0.90,5.35,2.95,-2.55,9.95,4.35,8.05,-4.05,-5.00,2.15,6.30,4.20,15.45,21.00,24.05,21.85,28.00,32.20,37.00,45.95,41.95,34.85,36.00,41.70,43.65,38.40,39.20,33.50,32.75,33.55,31.45,39.90,34.35,30.65,25.35,27.30,29.10,30.85,26.65,25.15,35.65,47.05,50.40,42.10,37.20,37.90,41.45,37.10,39.10,37.65,32.25,31.40,37.15,40.25,32.60,31.90,34.65,37.00,39.10,38.70,35.65,35.15,36.25,39.75,42.30,36.50,32.00,31.05,37.70,46.25,40.50,45.35,51.70,54.90,54.20,55.90,61.75,55.15,51.55,48.60,47.20,43.35,47.20,50.90,52.05,52.60,60.15,50.40,45.50,48.30,46.40,43.20,39.50,43.15,44.70,46.90,52.50,48.65,54.40,54.45,58.60,58.45,60.60,65.15,61.25,58.10,58.70,59.60,61.05,59.60,55.40,55.00,52.90,56.05,54.50,52.75,53.10,45.00,47.00,48.20,48.40,53.35,52.95,47.85,48.05,55.35,57.70,56.75,55.45,58.85,58.95,58.15,57.35,60.70,65.80,63.25,66.75,71.20,63.30,66.40,71.00,70.95,72.95,77.35,93.45,98.30,99.10,108.60,105.40,102.70,104.80,109.75,109.45,109.70,111.30,111.85,112.05,114.20,118.05,116.70,111.80,106.05,112.25,109.15,105.15,106.70,106.45,105.40,103.30,98.10,87.50,88.60,83.50,82.50,76.65,70.30,64.45,71.25,50.00,48.65,52.60,52.40,59.80,65.35,62.60,66.05,69.85,65.15,61.75,60.70,60.45,55.40,49.10,52.55,51.05,54.75,55.95,54.80,55.65,56.85,59.60,61.45,59.90,56.65,58.70,54.15,59.40,54.65,58.20,66.55,71.30,65.60,64.70,63.45,58.45,55.60,58.30,60.85,55.85,50.30,45.45,35.35,37.60,39.55,43.45,48.70,59.35,57.95,53.25,54.05,55.95,51.60,46.90,46.25,40.20,45.60,44.05,40.45,43.85,47.25,52.00,54.50,56.50,54.55,55.75,54.30,62.45,69.90,71.75,68.60,65.35,62.90,62.65,61.00,69.60,67.95,65.05,62.80,62.25,65.90,58.15,52.90,49.10,49.65,39.00,47.85,40.95,39.25,41.40,40.35,47.80,45.85,42.95,44.55,41.20,41.95,34.45,23.80,27.95,17.65,1.75,1.70,-21.35,-18.50,-5.25,-16.90,-17.70,-18.65,-18.65,-15.20,-39.25,-26.95,-39.15,-38.05,-36.05,-40.50,-29.25,-20.55,-28.50,-30.15,-33.30,-31.55,-12.40,-23.60,-25.75,-32.00,-36.30,-30.70,-36.50,-54.85,-67.15,-66.40,-54.65,-53.55,-48.30,-49.00,-65.60,-57.35,-53.75,-45.95,-23.75,-34.40,-34.10,-37.15,-41.70,-41.05,-47.05,-75.60,-76.90,-81.15,-83.65,-76.55,-74.25,-65.75,-68.75,-67.90,-77.75,-68.05,-81.70,-79.75,-76.00,-81.45,-89.60,-72.10,-84.05,-84.20,-79.15,-88.70,-96.90,-96.75,-92.55,-91.20,-95.10,-93.15,-84.95,-89.05,-84.50];
+
+// ============================================================
+// SETTINGS
+// ============================================================
+const START_HOUR = 9, START_MIN = 15;
+const REFRESH_MS = 60000; // 1 minute
+const mas = { 20:{active:true,color:'#f0b429'}, 50:{active:true,color:'#e040fb'} };
+
+let liveRaw  = [];   // raw closes from Yahoo
+let liveData = [];   // zero-based
+let currentTF = 1;
+let dataSource = 'live';
+let refreshTimer, countdownTimer, countdownVal = 60;
+let fcData=[], lvData=[], fcMA20=[], fcMA50=[], lvMA20=[], lvMA50=[];
+let startIdx=0, visCount=0;
+let isDragging=false, dragStartX=0, dragStartIdx=0;
+let mouseX=-1, mouseY=-1, W, H;
+
+// ============================================================
+// FETCH — Yahoo Finance
+// ============================================================
+async function fetchYahoo() {
+  const url = 'https://api.allorigins.win/raw?url=' + encodeURIComponent('https://query1.finance.yahoo.com/v8/finance/chart/%5ENSEI?interval=1m&range=1d');
+  const res  = await fetch(url, { method:'GET', mode:'cors' });
+  if (!res.ok) throw new Error('HTTP ' + res.status);
+  const json = await res.json();
+  const result = json?.chart?.result?.[0];
+  if (!result) throw new Error('no result');
+  const closes = result?.indicators?.quote?.[0]?.close;
+  if (!closes || closes.length < 2) throw new Error('no closes');
+  const clean = closes.filter(v => v !== null && v !== undefined && !isNaN(v));
+  if (clean.length < 2) throw new Error('empty after filter');
+  return clean;
+}
+
+function toZeroBased(arr) {
+  const open = arr[0];
+  return arr.map(v => +( v - open ).toFixed(2));
+}
+
+async function fetchAndUpdate() {
+  if (dataSource === 'test') {
+    liveData = TEST_ACTUAL;
+    setStatus('test', TEST_ACTUAL.length);
+    buildChart(); calcSimilarity(); draw();
+    return;
+  }
+
+  setStatus('fetching', 0);
+  try {
+    const raw = await fetchYahoo();
+    liveData  = toZeroBased(raw);
+    setStatus('live', liveData.length);
+    document.getElementById('last-update').textContent =
+      'Updated: ' + new Date().toLocaleTimeString('en-IN');
+  } catch(e) {
+    console.warn('Yahoo fetch error:', e.message);
+    // if market closed or fetch blocked — fall back to test data silently
+    if (liveData.length === 0) {
+      liveData = TEST_ACTUAL;
+      setStatus('fallback', liveData.length);
+    } else {
+      setStatus('stale', liveData.length);
+    }
+  }
+  buildChart(); calcSimilarity(); draw();
+  startCountdown();
+}
+
+function setStatus(state, bars) {
+  const el = document.getElementById('status');
+  const lbl = document.getElementById('live-lbl');
+  if (state==='fetching') { el.textContent='⏳ Fetching live data...'; el.style.color='#f0b429'; }
+  else if (state==='live'){ el.innerHTML=`<span style="color:#ef5350" class="pulsing">●</span> Live · ${bars} bars · updates in <span id="cd">${countdownVal}</span>s`; el.style.color='#555'; lbl.textContent='Live Nifty'; }
+  else if (state==='test'){ el.textContent=`📋 Test mode · ${bars} bars (yesterday actual)`; el.style.color='#e040fb'; lbl.textContent='Actual (test)'; }
+  else if (state==='fallback'){ el.textContent=`⚠️ Yahoo unavailable · showing test data`; el.style.color='#f0b429'; lbl.textContent='Actual (test)'; }
+  else if (state==='stale'){ el.textContent=`⚠️ Fetch failed · last ${bars} bars`; el.style.color='#f0b429'; }
+}
+
+function startCountdown() {
+  clearInterval(countdownTimer);
+  countdownVal = REFRESH_MS / 1000;
+  countdownTimer = setInterval(() => {
+    countdownVal--;
+    const el = document.getElementById('cd');
+    if (el) el.textContent = countdownVal;
+    if (countdownVal <= 0) clearInterval(countdownTimer);
+  }, 1000);
+}
+
+function setSource(src) {
+  dataSource = src;
+  document.querySelectorAll('[id^="src-"]').forEach(b=>b.classList.remove('active'));
+  document.getElementById('src-'+src).classList.add('active');
+  clearInterval(refreshTimer);
+  fetchAndUpdate();
+  if (src === 'live') {
+    refreshTimer = setInterval(fetchAndUpdate, REFRESH_MS);
+  }
+}
+
+// ============================================================
+// RESAMPLE + MA
+// ============================================================
+function makeLabel(i,tf) {
+  const mins=START_HOUR*60+START_MIN+i*tf;
+  const h=Math.floor(mins/60),m=mins%60;
+  return String(h).padStart(2,'0')+':'+String(m).padStart(2,'0');
+}
+function resample(arr,tf) {
+  const bars=[],total=Math.floor(arr.length/tf);
+  for(let i=0;i<total;i++){const g=arr.slice(i*tf,i*tf+tf);bars.push({label:makeLabel(i,tf),c:+g[g.length-1].toFixed(2)});}
+  const rem=arr.length%tf;
+  if(rem>0){const g=arr.slice(total*tf);bars.push({label:makeLabel(total,tf),c:+g[g.length-1].toFixed(2)});}
+  return bars;
+}
+function calcMA(arr,p) {
+  return arr.map((_,i)=>{
+    if(i<p-1)return null;
+    return +(arr.slice(i-p+1,i+1).reduce((a,b)=>a+b.c,0)/p).toFixed(2);
+  });
+}
+function buildChart() {
+  fcData=resample(FORECAST,currentTF);
+  lvData=resample(liveData,currentTF);
+  fcMA20=calcMA(fcData,20);fcMA50=calcMA(fcData,50);
+  lvMA20=calcMA(lvData,20);lvMA50=calcMA(lvData,50);
+  const max=Math.max(fcData.length,lvData.length);
+  visCount=max;startIdx=0;
+  document.getElementById('bar-count').textContent=
+    `LV:${lvData.length} FC:${fcData.length} · ${currentTF}m`;
+}
+
+// ============================================================
+// SIMILARITY
+// ============================================================
+function pearson(a,b) {
+  const n=Math.min(a.length,b.length);if(n<2)return 0;
+  const ax=a.slice(0,n),bx=b.slice(0,n);
+  const ma=ax.reduce((s,v)=>s+v,0)/n,mb=bx.reduce((s,v)=>s+v,0)/n;
+  let num=0,da=0,db=0;
+  for(let i=0;i<n;i++){const A=ax[i]-ma,B=bx[i]-mb;num+=A*B;da+=A*A;db+=B*B;}
+  if(da===0||db===0)return 0;
+  return num/Math.sqrt(da*db);
+}
+function r2p(r){return Math.max(0,Math.min(100,Math.round(((r+1)/2)*100)));}
+function setBox(key,pct,sub) {
+  const col=pct>=70?'#26a69a':pct>=50?'#f0b429':'#ef5350';
+  document.getElementById('sim-'+key).textContent=pct+'%';
+  document.getElementById('sim-'+key).style.color=col;
+  document.getElementById('bar-'+key).style.width=pct+'%';
+  document.getElementById('bar-'+key).style.background=col;
+  document.getElementById('sub-'+key).textContent=sub;
+}
+function calcSimilarity() {
+  const lv=liveData,fc=FORECAST,n=Math.min(lv.length,fc.length);
+  if(n<2)return;
+  setBox('full',r2p(pearson(lv.slice(0,n),fc.slice(0,n))),n+' of 375 bars');
+  const w30=Math.max(2,Math.floor(30/currentTF));
+  setBox('30',r2p(pearson(lv.slice(Math.max(0,n-w30)),fc.slice(Math.max(0,n-w30),n))),`last ${Math.min(w30,n)} bars`);
+  const w15=Math.max(2,Math.floor(15/currentTF));
+  setBox('15',r2p(pearson(lv.slice(Math.max(0,n-w15)),fc.slice(Math.max(0,n-w15),n))),`last ${Math.min(w15,n)} bars`);
+  const maxS=Math.min(60,Math.floor(n/3));
+  let bestS=0,bestR=-2;
+  for(let s=-maxS;s<=maxS;s++){
+    let la,fb;
+    if(s>=0){la=lv.slice(s,n);fb=fc.slice(0,n-s);}
+    else{la=lv.slice(0,n+s);fb=fc.slice(-s,n);}
+    const r=pearson(la,fb);if(r>bestR){bestR=r;bestS=s;}
+  }
+  const sm=bestS*currentTF;
+  const se=document.getElementById('sim-shift');
+  document.getElementById('bar-shift').style.width=r2p(bestR)+'%';
+  if(sm===0){se.textContent='In sync';se.style.color='#26a69a';document.getElementById('sub-shift').textContent='shapes aligned';}
+  else if(sm>0){se.textContent=`+${sm}m`;se.style.color='#f0b429';document.getElementById('sub-shift').textContent=`live ${sm}m ahead of forecast`;}
+  else{se.textContent=`${sm}m`;se.style.color='#e040fb';document.getElementById('sub-shift').textContent=`live ${Math.abs(sm)}m behind forecast`;}
+}
+
+// ============================================================
+// CANVAS
+// ============================================================
+const chartArea=document.getElementById('chart-area');
+const cv=document.getElementById('cv');
+const ctx=cv.getContext('2d');
+const tip=document.getElementById('tooltip');
+const PAD={L:10,R:76,T:16,B:28};
+
+function resize(){W=chartArea.clientWidth;H=chartArea.clientHeight;cv.width=W;cv.height=H;draw();}
+function pxY(v,lo,hi){return PAD.T+(1-(v-lo)/(hi-lo))*(H-PAD.T-PAD.B);}
+function pxX(i,cw){return PAD.L+i*cw+cw/2;}
+function fitAll(){startIdx=0;visCount=Math.max(fcData.length,lvData.length);draw();}
+function zoom(dir){
+  const max=Math.max(fcData.length,lvData.length);
+  const step=Math.max(5,Math.floor(visCount*0.15));
+  visCount=Math.max(10,Math.min(max,visCount+dir*step));
+  startIdx=Math.max(0,Math.min(max-visCount,startIdx));draw();
+}
+function setTF(tf,btn){
+  currentTF=tf;
+  document.querySelectorAll('.btn[onclick^="setTF"]').forEach(b=>b.classList.remove('active'));
+  btn.classList.add('active');
+  buildChart();calcSimilarity();draw();
+}
+function toggleMA(p){
+  mas[p].active=!mas[p].active;
+  document.getElementById('btn-ma'+p).classList.toggle('active',mas[p].active);
+  draw();
+}
+
+function draw(){
+  ctx.clearRect(0,0,W,H);ctx.fillStyle='#131722';ctx.fillRect(0,0,W,H);
+  const max=Math.max(fcData.length,lvData.length);
+  if(!max)return;
+  if(visCount===0)visCount=max;
+  const cw=(W-PAD.L-PAD.R)/visCount;
+  const fcSl=fcData.slice(startIdx,startIdx+visCount);
+  const lvSl=lvData.slice(startIdx,startIdx+visCount);
+  const allV=[...fcSl.map(d=>d.c),...lvSl.map(d=>d.c)].filter(v=>v!==undefined);
+  if(!allV.length)return;
+  let lo=Math.min(...allV,0),hi=Math.max(...allV,0);
+  const pad=Math.max((hi-lo)*0.10,1);lo-=pad;hi+=pad;
+
+  // gridlines
+  const gc=Math.min(6,Math.floor(H/50));
+  for(let i=0;i<=gc;i++){
+    const y=PAD.T+i*(H-PAD.T-PAD.B)/gc,val=hi-i*(hi-lo)/gc;
+    ctx.strokeStyle='rgba(128,128,128,0.10)';ctx.lineWidth=0.5;
+    ctx.beginPath();ctx.moveTo(PAD.L,y);ctx.lineTo(W-PAD.R,y);ctx.stroke();
+    ctx.fillStyle='#555';ctx.font='10px monospace';ctx.textAlign='left';
+    ctx.fillText((val>=0?'+':'')+val.toFixed(1),W-PAD.R+4,y+4);
+  }
+
+  // zero line
+  const zy=pxY(0,lo,hi);
+  ctx.strokeStyle='rgba(200,200,200,0.25)';ctx.lineWidth=1;ctx.setLineDash([5,5]);
+  ctx.beginPath();ctx.moveTo(PAD.L,zy);ctx.lineTo(W-PAD.R,zy);ctx.stroke();
+  ctx.setLineDash([]);
+  ctx.fillStyle='#777';ctx.font='bold 10px monospace';ctx.textAlign='left';
+  ctx.fillText('0',W-PAD.R+4,zy+4);
+
+  function plotLine(sl,maA,maB,col,mcA,mcB){
+    if(!sl||!sl.length)return;
+    const lastC=sl[sl.length-1].c;
+    const grad=ctx.createLinearGradient(0,PAD.T,0,H-PAD.B);
+    if(lastC>=0){grad.addColorStop(0,col+'2a');grad.addColorStop(1,col+'00');}
+    else{grad.addColorStop(0,col+'00');grad.addColorStop(1,col+'2a');}
+    ctx.beginPath();
+    sl.forEach((d,i)=>{const x=pxX(i,cw),y=pxY(d.c,lo,hi);i===0?ctx.moveTo(x,y):ctx.lineTo(x,y);});
+    ctx.lineTo(pxX(sl.length-1,cw),zy);ctx.lineTo(pxX(0,cw),zy);
+    ctx.closePath();ctx.fillStyle=grad;ctx.fill();
+    ctx.strokeStyle=col;ctx.lineWidth=2;ctx.lineJoin='round';ctx.setLineDash([]);
+    ctx.beginPath();
+    sl.forEach((d,i)=>{const x=pxX(i,cw),y=pxY(d.c,lo,hi);i===0?ctx.moveTo(x,y):ctx.lineTo(x,y);});
+    ctx.stroke();
+    [[maA,mcA],[maB,mcB]].forEach(([arr,mc])=>{
+      if(!arr||!mc)return;
+      ctx.strokeStyle=mc;ctx.lineWidth=1;ctx.lineJoin='round';ctx.setLineDash([3,3]);
+      ctx.beginPath();let first=true;
+      sl.forEach((_,i)=>{
+        const m=arr[startIdx+i];if(m===null||m===undefined)return;
+        const x=pxX(i,cw),y=pxY(m,lo,hi);
+        if(first){ctx.moveTo(x,y);first=false;}else ctx.lineTo(x,y);
+      });ctx.stroke();ctx.setLineDash([]);
+    });
+  }
+
+  plotLine(fcSl,mas[20].active?fcMA20:null,mas[50].active?fcMA50:null,'#26a69a','#f0b42966','#e040fb66');
+  plotLine(lvSl,mas[20].active?lvMA20:null,mas[50].active?lvMA50:null,'#4fc3f7','#f0b429','#e040fb');
+
+  // crosshair
+  if(mouseX>=PAD.L&&mouseX<=W-PAD.R&&mouseY>=PAD.T&&mouseY<=H-PAD.B){
+    const i=Math.max(0,Math.min(visCount-1,Math.floor((mouseX-PAD.L)/cw)));
+    ctx.strokeStyle='rgba(200,200,200,0.20)';ctx.lineWidth=0.7;ctx.setLineDash([3,3]);
+    ctx.beginPath();ctx.moveTo(mouseX,PAD.T);ctx.lineTo(mouseX,H-PAD.B);ctx.stroke();
+    ctx.beginPath();ctx.moveTo(PAD.L,mouseY);ctx.lineTo(W-PAD.R,mouseY);ctx.stroke();
+    ctx.setLineDash([]);
+    const fc=fcSl[i],lv=lvSl[i];
+    if(fc){ctx.beginPath();ctx.arc(pxX(i,cw),pxY(fc.c,lo,hi),4,0,Math.PI*2);ctx.fillStyle='#26a69a';ctx.fill();ctx.strokeStyle='#0e1117';ctx.lineWidth=1.5;ctx.stroke();}
+    if(lv){ctx.beginPath();ctx.arc(pxX(i,cw),pxY(lv.c,lo,hi),4,0,Math.PI*2);ctx.fillStyle='#4fc3f7';ctx.fill();ctx.strokeStyle='#0e1117';ctx.lineWidth=1.5;ctx.stroke();}
+    const hv=hi-(mouseY-PAD.T)/(H-PAD.T-PAD.B)*(hi-lo);
+    ctx.fillStyle='#2a2d3a';ctx.strokeStyle='#444';ctx.lineWidth=0.5;
+    ctx.beginPath();ctx.rect(W-PAD.R+1,mouseY-9,PAD.R-3,18);ctx.fill();ctx.stroke();
+    ctx.fillStyle='#d1d4dc';ctx.font='10px monospace';ctx.textAlign='left';
+    ctx.fillText((hv>=0?'+':'')+hv.toFixed(1),W-PAD.R+4,mouseY+4);
+    const lbl=(fc||lv)?.label||'';
+    if(lbl){
+      const lw=ctx.measureText(lbl).width+10;
+      ctx.fillStyle='#2a2d3a';ctx.strokeStyle='#444';ctx.lineWidth=0.5;
+      ctx.beginPath();ctx.rect(pxX(i,cw)-lw/2,H-PAD.B+2,lw,16);ctx.fill();ctx.stroke();
+      ctx.fillStyle='#d1d4dc';ctx.font='10px monospace';ctx.textAlign='center';
+      ctx.fillText(lbl,pxX(i,cw),H-PAD.B+13);
+    }
+    const s=v=>(v>=0?'+':'')+v.toFixed(2);
+    let html=`<b style="color:#888">${lbl}</b>`;
+    if(lv)html+=`<br><span style="color:#4fc3f7">● Live:     ${s(lv.c)}</span>`;
+    if(fc)html+=`<br><span style="color:#26a69a">● Forecast: ${s(fc.c)}</span>`;
+    if(lv&&fc){const diff=+(lv.c-fc.c).toFixed(2);html+=`<br><span style="color:${Math.abs(diff)<15?'#26a69a':'#f0b429'}">Δ diff: ${s(diff)}</span>`;}
+    tip.innerHTML=html;
+    tip.style.left=(mouseX+14+170>W?mouseX-190:mouseX+14)+'px';
+    tip.style.top=Math.max(0,mouseY-14)+'px';
+    tip.style.display='block';
+    document.getElementById('hover-info').innerHTML=
+      (lv?`<span style="color:#4fc3f7">LV:${s(lv.c)}</span>  `:'')+
+      (fc?`<span style="color:#26a69a">FC:${s(fc.c)}</span>`:'');
+  }
+
+  [[fcSl,'#26a69a'],[lvSl,'#4fc3f7']].forEach(([sl,col])=>{
+    if(!sl.length)return;
+    const last=sl[sl.length-1];
+    const ly=pxY(last.c,lo,hi);
+    ctx.fillStyle=col;ctx.beginPath();ctx.rect(W-PAD.R+1,ly-9,PAD.R-3,18);ctx.fill();
+    ctx.fillStyle='#000';ctx.font='bold 10px monospace';ctx.textAlign='left';
+    ctx.fillText((last.c>=0?'+':'')+last.c.toFixed(1),W-PAD.R+4,ly+4);
+  });
+
+  ctx.fillStyle='#555';ctx.font='10px monospace';ctx.textAlign='center';
+  const maxL=Math.floor((W-PAD.L-PAD.R)/55);
+  const step=Math.max(1,Math.floor(visCount/maxL));
+  const ref=fcData.length?fcData:lvData;
+  ref.slice(startIdx,startIdx+visCount).forEach((d,i)=>{
+    if(i%step===0)ctx.fillText(d.label,pxX(i,cw),H-PAD.B+14);
+  });
+}
+
+// ============================================================
+// INTERACTIONS
+// ============================================================
+cv.addEventListener('mousemove',e=>{
+  const r=cv.getBoundingClientRect();mouseX=e.clientX-r.left;mouseY=e.clientY-r.top;
+  if(isDragging){
+    const max=Math.max(fcData.length,lvData.length);
+    const cw=(W-PAD.L-PAD.R)/visCount;
+    startIdx=Math.max(0,Math.min(max-visCount,dragStartIdx+Math.round(-(mouseX-dragStartX)/cw)));
+  }
+  draw();
+});
+cv.addEventListener('mouseleave',()=>{mouseX=-1;mouseY=-1;tip.style.display='none';draw();});
+cv.addEventListener('mousedown',e=>{isDragging=true;dragStartX=e.clientX-cv.getBoundingClientRect().left;dragStartIdx=startIdx;cv.style.cursor='grabbing';});
+cv.addEventListener('mouseup',()=>{isDragging=false;cv.style.cursor='crosshair';});
+cv.addEventListener('wheel',e=>{
+  e.preventDefault();
+  const max=Math.max(fcData.length,lvData.length);
+  const mx=e.clientX-cv.getBoundingClientRect().left;
+  const ratio=(mx-PAD.L)/(W-PAD.L-PAD.R),old=visCount;
+  const step=Math.max(5,Math.floor(visCount*0.12));
+  visCount=Math.max(10,Math.min(max,visCount+(e.deltaY>0?step:-step)));
+  startIdx=Math.max(0,Math.min(max-visCount,Math.round(startIdx+ratio*(old-visCount))));
+  draw();
+},{passive:false});
+let lTX=0,lPD=0;
+cv.addEventListener('touchstart',e=>{
+  if(e.touches.length===1){isDragging=true;lTX=e.touches[0].clientX;dragStartIdx=startIdx;}
+  if(e.touches.length===2){lPD=Math.hypot(e.touches[0].clientX-e.touches[1].clientX,e.touches[0].clientY-e.touches[1].clientY);}
+  e.preventDefault();
+},{passive:false});
+cv.addEventListener('touchmove',e=>{
+  const max=Math.max(fcData.length,lvData.length);
+  if(e.touches.length===1&&isDragging){
+    const cw=(W-PAD.L-PAD.R)/visCount;
+    startIdx=Math.max(0,Math.min(max-visCount,dragStartIdx+Math.round(-(e.touches[0].clientX-lTX)/cw)));draw();
+  }
+  if(e.touches.length===2){
+    const dist=Math.hypot(e.touches[0].clientX-e.touches[1].clientX,e.touches[0].clientY-e.touches[1].clientY);
+    visCount=Math.max(10,Math.min(max,Math.round(visCount*lPD/dist)));
+    startIdx=Math.max(0,Math.min(max-visCount,startIdx));lPD=dist;draw();
+  }
+  e.preventDefault();
+},{passive:false});
+cv.addEventListener('touchend',()=>{isDragging=false;});
+window.addEventListener('keydown',e=>{
+  const max=Math.max(fcData.length,lvData.length);
+  const s=Math.max(1,Math.floor(visCount*0.1));
+  if(e.key==='ArrowLeft'){startIdx=Math.max(0,startIdx-s);draw();}
+  if(e.key==='ArrowRight'){startIdx=Math.min(max-visCount,startIdx+s);draw();}
+  if(e.key==='+'||e.key==='=')zoom(-1);
+  if(e.key==='-')zoom(1);
+  if(e.key==='f'||e.key==='F')fitAll();
+});
+window.addEventListener('resize',resize);
+
+// ============================================================
+// INIT
+// ============================================================
+buildChart();
+calcSimilarity();
+resize();
+// start in test mode — click Live on Monday!
+setSource('test');
+</script>
+</body>
+</html>
